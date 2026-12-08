@@ -331,4 +331,40 @@ describe("scoresBetween", () => {
     expect(windows[0]).toBe("2026-10-17..2026-11-15");
     expect(windows.length).toBeGreaterThan(8);
   });
+
+  it("takes a full page as it is when the season ignores the window", async () => {
+    const db = getDb();
+    let requests = 0;
+    // "2026-2027 TeamLinkt" (U13 AA): the newest 50 games, whatever the dates.
+    const newest50: Transport = async () => {
+      requests++;
+      const games = Array.from({ length: 50 }, (_, i) => ({
+        id: 4_000_000 + i,
+        date: new Date(Date.parse("2026-12-03") - i * 86_400_000).toISOString().slice(0, 10),
+        homeTeamId: 1,
+        homeTeamName: "Springbank Rockies U13 AA",
+        awayTeamId: 2,
+        awayTeamName: "Raiders U13 AA",
+        homeScore: i === 0 ? 10 : null,
+        awayScore: i === 0 ? 4 : null,
+        resultType: i === 0 ? "regulation" : null,
+        divisionId: 333271,
+        isGame: true,
+      }));
+      return { status: 201, text: JSON.stringify({ games, divisionId: 333271 }) };
+    };
+
+    const games = await scoresBetween(createClient(db, newest50, { gapMs: 0 }), {
+      seasonId: 56273,
+      divisionId: 333271,
+      from: "2026-05-01",
+      to: "2026-12-08",
+    });
+
+    // The whole window holds all 50, so it is split once; its first half,
+    // May 1 to Aug 19, comes back with October to December games.
+    expect(requests).toBe(2);
+    expect(games).toHaveLength(50);
+    expect(games.filter((g) => g.status === "final")).toHaveLength(1);
+  });
 });

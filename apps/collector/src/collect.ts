@@ -286,27 +286,44 @@ async function collectLeague(
  * Every game in a date window. A response that fills a whole page may be
  * missing games, so the window is halved and each half fetched again, down to
  * a single day.
+ *
+ * Some seasons ignore the window: in "2026-2027 TeamLinkt", where U13 AA
+ * plays, every request returns the newest 50 games whatever the dates. The
+ * whole season's window holds all 50, so that first full page looks honest;
+ * the first half asked for then comes back with games outside it, which gives
+ * the season away. Splitting cannot get more from such a season, so that page
+ * is taken as it is. Games that fall out of the newest 50 stay in the
+ * database from earlier runs.
  */
 export async function scoresBetween(client: Client, w: ScoresWindow): Promise<TeamLinktGame[]> {
-  if (w.to < w.from) return [];
+  return (await scoresIn(client, w)).games;
+}
+
+async function scoresIn(
+  client: Client,
+  w: ScoresWindow,
+): Promise<{ games: TeamLinktGame[]; windowIgnored: boolean }> {
+  if (w.to < w.from) return { games: [], windowIgnored: false };
   const { games, mayBeTruncated } = await teamlinkt(
     client,
     scoresRequest(w),
     parseScores,
     (r) => r.games.length,
   );
-  if (!mayBeTruncated) return games;
+  const windowIgnored = games.some((g) => g.date < w.from || g.date > w.to);
+  if (!mayBeTruncated || windowIgnored) return { games, windowIgnored };
   if (w.from === w.to) {
     throw new Error(
       `more than ${SCORES_PAGE_LIMIT} events on ${w.from} in division ${w.divisionId}`,
     );
   }
   const mid = addDays(w.from, Math.floor(daysBetween(w.from, w.to) / 2));
-  const halves = [
-    ...(await scoresBetween(client, { ...w, to: mid })),
-    ...(await scoresBetween(client, { ...w, from: addDays(mid, 1) })),
-  ];
-  return [...new Map(halves.map((g) => [g.sourceId, g])).values()];
+  const first = await scoresIn(client, { ...w, to: mid });
+  if (first.windowIgnored) return first;
+  const second = await scoresIn(client, { ...w, from: addDays(mid, 1) });
+  if (second.windowIgnored) return second;
+  const both = [...first.games, ...second.games];
+  return { games: [...new Map(both.map((g) => [g.sourceId, g])).values()], windowIgnored: false };
 }
 
 /** A TeamLinkt request, logged with how many records the response held (array length by default). */

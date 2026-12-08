@@ -124,7 +124,7 @@ What is missing from past seasons, and why it stays missing:
 
 RAMP, read whole on 2026-11-01, has nothing more to give: 2023-24 holds only a U11 development program (U11 HADP), 2024-25 U11 plus U15 and U18 girls' divisions, 2025-26 U11. No U9, no U13 AA, and no tiered U11 before 2024-25.
 
-This season, U13 AA's games (TeamLinkt's "2026-2027 TeamLinkt" season) have had no scores posted so far: 44 past games, none scored on 2026-11-01. The collector picks scores up if they appear.
+This season, U13 AA's games (TeamLinkt's "2026-2027 TeamLinkt" season) have had no scores posted so far: 44 past games, none scored on 2026-11-01. On 2026-12-08, 4 of the newest 50 had scores (all Springbank Rockies games, Nov 8 to 23), and TeamLinkt's own U13 AA table still showed 0 games played for every team. That season's `scores` ignores `from`, `to`, `page` and `offset` and always returns the newest 50 games, so once U13 AA passed 50 games (early November) the collector kept splitting the window and failed on that league every run. It now takes that page as it is. Older games stay in the database from earlier runs, so a gap would open only if the collector missed more than 50 games' worth of runs.
 
 ## Waiting on
 

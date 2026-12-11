@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { getDb, schema } from "@hockey/db";
+import { getDb, schema, upsertLeague, upsertPhase } from "@hockey/db";
 import { closeDb, setUpTestDatabase, truncateAll } from "@hockey/db/testing";
 import { count, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -16,11 +16,14 @@ const fixture = (path: string) => readFileSync(new URL(path, FIXTURES), "utf8");
 const SEEDING = 61563;
 const U13_T2_SOUTH = 332824;
 const TODAY = "2026-10-31";
+/** No pacing in tests, not even the AEHL's 10 seconds. */
+const FAST = { gapMs: 0, sourceGapMs: {} };
 
 /**
  * TeamLinkt and Hockey Calgary as captured on 2026-10-31: the real seasons,
  * divisions and league index, real scores and standings for U13 Tier 2 South,
- * and empty ones for every other league.
+ * and empty ones for every other league. The AEHL U13 AA feed as captured on
+ * 2026-12-08.
  */
 const captured: Transport = async (req) => {
   const ok = (text: string) => ({ status: 200, text });
@@ -28,6 +31,13 @@ const captured: Transport = async (req) => {
   const path = new URL(req.url).pathname;
 
   if (req.source === "hockeycalgary") return ok(fixture("hockeycalgary/community-council.html"));
+  if (req.source === "hockeytech") {
+    const view = new URL(req.url).searchParams.get("view");
+    if (view === "seasonsForLeague") return ok(fixture("hockeytech/seasons-18.jsonp"));
+    if (view === "teams") return ok(fixture("hockeytech/standings-273.jsonp"));
+    if (view === "schedule") return ok(fixture("hockeytech/schedule-273.jsonp"));
+    return { status: 404, text: "not found" };
+  }
   if (path.endsWith("/seasons")) return ok(fixture("teamlinkt/seasons.json"));
   if (path.endsWith("/divisions")) {
     return ok(
@@ -94,6 +104,29 @@ const captured: Transport = async (req) => {
   return { status: 404, text: "not found" };
 };
 
+describe("createClient", () => {
+  it("spaces one source's requests by its own gap, and leaves the others alone", async () => {
+    const db = getDb();
+    const at: Record<string, number[]> = { teamlinkt: [], hockeytech: [] };
+    const stamp: Transport = async (req) => {
+      at[req.source]!.push(Date.now());
+      return { status: 200, text: "[]" };
+    };
+    const client = createClient(db, stamp, { gapMs: 0, sourceGapMs: { hockeytech: 150 } });
+    const get = (source: "teamlinkt" | "hockeytech") =>
+      client.request({ source, method: "GET", url: `https://example.test/${source}` }, () => ({
+        value: null,
+        records: 0,
+      }));
+    await get("hockeytech");
+    await get("teamlinkt");
+    await get("hockeytech");
+
+    expect(at.hockeytech![1]! - at.hockeytech![0]!).toBeGreaterThanOrEqual(145);
+    expect(at.teamlinkt![0]! - at.hockeytech![0]!).toBeLessThan(100);
+  });
+});
+
 describe("seasonLabelFor", () => {
   it("rolls over in September", () => {
     expect(seasonLabelFor("2026-08-31")).toBe("2025-26");
@@ -106,7 +139,7 @@ describe("seasonLabelFor", () => {
 describe("collect", () => {
   it("loads every Community Council league of the season", async () => {
     const db = getDb();
-    const summary = await collect(db, createClient(db, captured, { gapMs: 0 }), { today: TODAY });
+    const summary = await collect(db, createClient(db, captured, FAST), { today: TODAY });
 
     expect(summary).toMatchObject({
       season: "2026-27",
@@ -117,11 +150,13 @@ describe("collect", () => {
         "2026-2027 Seeding",
         "2026-2027 Season",
         "2026-2027 TeamLinkt",
+        "AEHL U13AA 2026-27 Regular Season",
       ]),
-      // 59 Community Council leagues, less U11 AA, empty in seeding and so skipped.
-      leagues: 58,
-      teams: 12,
-      gamesChanged: 25,
+      // 59 Community Council leagues, less U11 AA, empty in seeding and so
+      // skipped; and U13 AA from the AEHL: 11 teams, 165 games.
+      leagues: 59,
+      teams: 12 + 11,
+      gamesChanged: 25 + 165,
       errors: [],
       unmatchedTeams: [],
     });
@@ -129,7 +164,7 @@ describe("collect", () => {
     const [{ n: leagues }] = (await db.select({ n: count() }).from(schema.leagues)) as [
       { n: number },
     ];
-    expect(leagues).toBe(58);
+    expect(leagues).toBe(59);
     const [league] = await db
       .select()
       .from(schema.leagues)
@@ -143,13 +178,14 @@ describe("collect", () => {
     expect(
       await db.select().from(schema.leagueTeams).where(eq(schema.leagueTeams.leagueId, league!.id)),
     ).toHaveLength(12);
-    expect(await db.select().from(schema.games)).toHaveLength(25);
+    expect(await db.select().from(schema.games)).toHaveLength(25 + 165);
 
     const glenlake = await db
       .select()
       .from(schema.teams)
       .where(eq(schema.teams.communitySlug, "glenlake"));
     expect(glenlake.map((t) => t.name).sort()).toEqual([
+      "Glenlake Hawks U13 AA",
       "U13 Glenlake Hawks 2 Blue",
       "U13 Glenlake Hawks 2 Green",
       "U13 Glenlake Hawks 2 White",
@@ -158,7 +194,7 @@ describe("collect", () => {
 
   it("writes anonymous player lines for the leagues it collected", async () => {
     const db = getDb();
-    const summary = await collect(db, createClient(db, captured, { gapMs: 0 }), { today: TODAY });
+    const summary = await collect(db, createClient(db, captured, FAST), { today: TODAY });
     // The anonymised capture: 50 U13 Tier 2 South players, every team ours,
     // each on its team's roster with a number.
     expect(summary.playerStats).toBe(50);
@@ -191,28 +227,28 @@ describe("collect", () => {
 
   it("logs every request, and changes nothing on a second run", async () => {
     const db = getDb();
-    const first = await collect(db, createClient(db, captured, { gapMs: 0 }), { today: TODAY });
-    const second = await collect(db, createClient(db, captured, { gapMs: 0 }), { today: TODAY });
+    const first = await collect(db, createClient(db, captured, FAST), { today: TODAY });
+    const second = await collect(db, createClient(db, captured, FAST), { today: TODAY });
 
     expect(second.gamesChanged).toBe(0);
     const fetches = await db.select().from(schema.fetches);
     expect(fetches).toHaveLength(first.requests + second.requests);
     // seasons + league index + 4 division lists + standings and scores for 59
-    // Community Council leagues and U13 AA (looked at, then skipped as empty),
+    // Community Council leagues, the AEHL's seasons, standings and schedule,
     // and player stats for seeding: a probe, then games played, points and
     // three goalie passes, one page each here, and the rosters, ten leagues a request.
     const rosterCalls = fetches.filter((f) => f.url.endsWith("/roster")).length;
     expect(rosterCalls).toBeGreaterThan(0);
-    expect(first.requests).toBe(6 + 60 * 2 + 6 + rosterCalls);
+    expect(first.requests).toBe(6 + 59 * 2 + 3 + 6 + rosterCalls);
     // Player stats are fetched once a day: the second run, straight after, skips them.
     expect(second.requests).toBe(first.requests - 6 - rosterCalls);
-    const tomorrow = await collect(db, createClient(db, captured, { gapMs: 0 }), {
+    const tomorrow = await collect(db, createClient(db, captured, FAST), {
       today: TODAY,
       now: new Date(Date.now() + 21 * 3_600_000),
     });
     expect(tomorrow.requests).toBe(first.requests);
     // --force-stats fetches them again straight away.
-    const forced = await collect(db, createClient(db, captured, { gapMs: 0 }), {
+    const forced = await collect(db, createClient(db, captured, FAST), {
       today: TODAY,
       forceStats: true,
     });
@@ -239,9 +275,9 @@ describe("collect", () => {
         ? Promise.resolve({ status: 503, text: "busy" })
         : captured(req);
     };
-    const summary = await collect(db, createClient(db, flaky, { gapMs: 0 }), { today: TODAY });
+    const summary = await collect(db, createClient(db, flaky, FAST), { today: TODAY });
 
-    expect(summary.leagues).toBe(57);
+    expect(summary.leagues).toBe(58);
     expect(summary.errors).toEqual([
       expect.stringMatching(
         /^2026-2027 Seeding \/ U13 TIER 2 SOUTH: POST .*\/standings answered 503$/,
@@ -274,18 +310,84 @@ describe("AA", () => {
     return captured(req);
   };
 
-  it("reads AA, and only AA, from TeamLinkt's other seasons", async () => {
-    const db = getDb();
-    const summary = await collect(db, createClient(db, withAa, { gapMs: 0 }), { today: TODAY });
-    expect(summary.errors).toEqual([]);
-    const other = await db
-      .select({ slug: schema.leagues.slug, stream: schema.leagues.stream })
+  const otherLeagues = (db: ReturnType<typeof getDb>) =>
+    db
+      .select({
+        slug: schema.leagues.slug,
+        stream: schema.leagues.stream,
+        source: schema.phases.source,
+        id: schema.leagues.id,
+      })
       .from(schema.leagues)
       .innerJoin(schema.phases, eq(schema.phases.id, schema.leagues.phaseId))
       .where(eq(schema.phases.kind, "other"));
-    // U11 AA is listed there too, with no games, so skipped.
-    expect(other).toEqual([{ slug: "u13-aa", stream: "aa" }]);
+
+  it("reads U13 AA from the AEHL, not TeamLinkt, and only AA from the other seasons", async () => {
+    const db = getDb();
+    const summary = await collect(db, createClient(db, withAa, FAST), { today: TODAY });
+    expect(summary.errors).toEqual([]);
+    // U11 AA is listed in TeamLinkt's other season too, with no games, so skipped;
+    // TeamLinkt's U13 AA is not read at all.
+    const other = await otherLeagues(db);
+    expect(other).toEqual([
+      { slug: "u13-aa", stream: "aa", source: "hockeytech", id: expect.any(Number) },
+    ]);
     expect(summary.leagues).toBe(59);
+
+    const games = await db
+      .select()
+      .from(schema.games)
+      .where(eq(schema.games.leagueId, other[0]!.id));
+    expect(games).toHaveLength(165);
+    expect(games.filter((g) => g.status === "final")).toHaveLength(72);
+    const teams = await db
+      .select({ name: schema.teams.name, community: schema.teams.communitySlug })
+      .from(schema.leagueTeams)
+      .innerJoin(schema.teams, eq(schema.teams.id, schema.leagueTeams.teamId))
+      .where(eq(schema.leagueTeams.leagueId, other[0]!.id));
+    expect(teams).toHaveLength(11);
+    expect(new Set(teams.map((t) => t.community)).size).toBe(11);
+    expect(teams.map((t) => t.name)).toContain("Springbank Rockies U13 AA");
+  });
+
+  it("drops the U13 AA league an earlier run read from TeamLinkt", async () => {
+    const db = getDb();
+    const phaseId = await upsertPhase(db, {
+      seasonLabel: "2026-27",
+      kind: "other",
+      source: "teamlinkt",
+      sourceId: String(OTHER),
+      name: "2026-2027 TeamLinkt",
+      startDate: "2026-05-01",
+      endDate: "2027-04-30",
+    });
+    await upsertLeague(db, {
+      phaseId,
+      sourceId: "333271",
+      slug: "u13-aa",
+      name: "U13 AA",
+      age: "U13",
+      kind: "elite",
+      tier: null,
+      region: null,
+      level: "AA",
+      stream: "aa",
+    });
+
+    await collect(db, createClient(db, captured, FAST), { today: TODAY });
+
+    expect((await otherLeagues(db)).map((l) => l.source)).toEqual(["hockeytech"]);
+  });
+
+  it("carries on without U13 AA when the AEHL feed fails", async () => {
+    const db = getDb();
+    const down: Transport = (req) =>
+      req.source === "hockeytech" ? Promise.resolve({ status: 403, text: "no" }) : captured(req);
+    const summary = await collect(db, createClient(db, down, FAST), { today: TODAY });
+    expect(summary.leagues).toBe(58);
+    expect(summary.errors).toEqual([
+      expect.stringMatching(/^AEHL \/ U13 AA: GET .* answered 403$/),
+    ]);
   });
 });
 
@@ -319,7 +421,7 @@ describe("scoresBetween", () => {
       return { status: 201, text: JSON.stringify({ games: games.slice(0, 50), divisionId: 5 }) };
     };
 
-    const games = await scoresBetween(createClient(db, busy, { gapMs: 0 }), {
+    const games = await scoresBetween(createClient(db, busy, FAST), {
       seasonId: 1,
       divisionId: 5,
       from: "2026-10-17",
@@ -354,7 +456,7 @@ describe("scoresBetween", () => {
       return { status: 201, text: JSON.stringify({ games, divisionId: 333271 }) };
     };
 
-    const games = await scoresBetween(createClient(db, newest50, { gapMs: 0 }), {
+    const games = await scoresBetween(createClient(db, newest50, FAST), {
       seasonId: 56273,
       divisionId: 333271,
       from: "2026-05-01",

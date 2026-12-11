@@ -1,6 +1,6 @@
 // Writes the collector makes. Every one is an upsert keyed on the source's own
 // id, so a run can be repeated, or die halfway, without duplicating anything.
-import { and, eq, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import type { Queryable } from "../client.js";
 import {
   communities,
@@ -148,6 +148,31 @@ export async function upsertGames(db: Queryable, rows: GameRow[]): Promise<numbe
     })
     .returning({ id: games.id });
   return changed.length;
+}
+
+/**
+ * Deletes a season's leagues of one slug that came from one source, with
+ * their games (their team lists and player lines go with the league). For a
+ * league that moved to another source: U13 AA, read from TeamLinkt until
+ * 2026-12-08 and from HockeyTech since. Returns how many leagues it deleted.
+ */
+export async function dropLeagues(
+  db: Queryable,
+  { seasonLabel, source, slug }: { seasonLabel: string; source: PhaseRow["source"]; slug: string },
+): Promise<number> {
+  const ids = (
+    await db
+      .select({ id: leagues.id })
+      .from(leagues)
+      .innerJoin(phases, eq(phases.id, leagues.phaseId))
+      .where(
+        and(eq(phases.seasonLabel, seasonLabel), eq(phases.source, source), eq(leagues.slug, slug)),
+      )
+  ).map((l) => l.id);
+  if (ids.length === 0) return 0;
+  await db.delete(games).where(inArray(games.leagueId, ids));
+  await db.delete(leagues).where(inArray(leagues.id, ids));
+  return ids.length;
 }
 
 export async function recordFetch(db: Queryable, row: FetchRow): Promise<void> {

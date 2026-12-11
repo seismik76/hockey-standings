@@ -22,7 +22,8 @@
     "db:migrate": "pnpm --filter @hockey/db migrate",
     "collector": "pnpm --filter @hockey/collector start",
     "history:import": "node --env-file-if-exists=.env.local scripts/import-history.mjs",
-    "history:ramp": "node --env-file-if-exists=.env.local scripts/import-ramp.mjs"
+    "history:ramp": "node --env-file-if-exists=.env.local scripts/import-ramp.mjs",
+    "history:aehl": "node --env-file-if-exists=.env.local scripts/import-aehl.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

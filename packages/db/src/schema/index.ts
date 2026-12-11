@@ -19,7 +19,7 @@ import {
 // Column names are snake_case in SQL (client.ts and drizzle.config.ts set
 // casing), camelCase here.
 
-export const source = pgEnum("source", ["teamlinkt", "hockeycalgary", "history"]);
+export const source = pgEnum("source", ["teamlinkt", "hockeycalgary", "history", "hockeytech"]);
 export const phaseKind = pgEnum("phase_kind", [
   "seeding",
   "regular",

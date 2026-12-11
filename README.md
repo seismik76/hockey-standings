@@ -12,12 +12,13 @@ Hosting: one scale-to-zero Container App and one collector job in the shared `ca
   - TeamLinkt's public site API: seasons, divisions, scores, standings, teams.
   - Hockey Calgary's Community Council league index, which marks which TeamLinkt divisions are Community Council leagues.
   - The community catalogue: the 12 associations and a team-name parser ("U15 Glenlake Hawks NBC 1" → Glenlake, U15, NBC, team 1).
+  - The Alberta Elite Hockey League U13 AA's HockeyTech feed: seasons, standings and schedule, where Hockey Calgary's U13 AA scores are (its "Calgary" division).
 
 - `packages/core`: logic that isn't tied to a source. So far, standings computed from games (2 points a win, 1 a tie), which reproduce TeamLinkt's table in order for the captured league.
 
 - `packages/db`: the Drizzle schema, migrations and the collector's upserts; the only place SQL lives. Tests run against a real local Postgres, and prove the web app's role cannot write.
 
-- `apps/collector`: one run collects every Community Council league of the current season from TeamLinkt into the database, politely (one request a second, app User-Agent) and logging every request. `pnpm collector` runs it against `.env.local`'s database.
+- `apps/collector`: one run collects every Community Council league of the current season from TeamLinkt, and U13 AA from the AEHL's feed, into the database, politely (one request a second, ten seconds apart for the AEHL as its site asks, app User-Agent) and logging every request. `pnpm collector` runs it against `.env.local`'s database.
 
 - `apps/web`: the read-only Next.js site. `/` compares the communities (points share and goal differential against same-level teams, overall and by age, with U11 and U13 AA as a level above Tier 1; placement once the regular season starts) and links to each; `/c/glenlake` shows every Glenlake team with its rank, record, last results and next game, and its league table; `/history` shows each community season by season since 2021-22 (imported history plus this season), and any birth year followed through its age bands, community against community; `/stats` has anonymous player leaderboards, every player line of a league, and scoring depth by community (the thin-talent test); `/leagues` lists every league; `/l/seeding/u13-tier-2-south` is one league's table and results. Standings are computed from games (`packages/core`). `/c/…` and `/l/…` are cached for five minutes (ISR, in memory; see `apps/web/lib/data.ts`); `/` and `/leagues` render per request. Building needs no database.
 

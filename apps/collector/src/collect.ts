@@ -33,6 +33,7 @@ import {
   standingsRequest,
   teamLinktSlug,
 } from "@hockey/sources";
+import { collectAehl } from "./aehl.js";
 import type { Client } from "./http.js";
 import { collectStats, statsDue, statsRunDue } from "./stats.js";
 
@@ -59,12 +60,12 @@ const COLLECTED = new Set<TeamLinktSeason["phase"]>(["seeding", "regular", "play
 
 /**
  * U11 and U13 AA: one team per association, compared as a level above Tier 1
- * (Pat, 2026-11-01). U11 AA is in Hockey Calgary's Community Council index;
- * U13 AA is not, so both are named here. U13 AA plays its schedule in one of
- * TeamLinkt's "other" seasons ("2026-2027 TeamLinkt"), so those seasons are
- * read too, for these leagues only. An AA league with nothing in it is skipped.
+ * (Pat, 2026-11-01). U11 AA is read from TeamLinkt, including its "other"
+ * seasons ("2026-2027 TeamLinkt"); an AA league with nothing in it is skipped.
+ * U13 AA lists its schedule there too, but its scores are in the Alberta Elite
+ * Hockey League's feed, so it is read from there instead (aehl.ts).
  */
-export const AA_SLUGS = new Set(["u11-aa", "u13-aa"]);
+export const AA_SLUGS = new Set(["u11-aa"]);
 
 /** "2026-10-31" → "2026-27". A hockey season runs September to August. */
 export function seasonLabelFor(date: string): string {
@@ -176,6 +177,19 @@ export async function collect(
     if (statsThisRun && STATS_PHASES.has(phase.phase) && statDivisions.length > 0) {
       statsQueue.push({ phaseId, phase, divisions: statDivisions });
     }
+  }
+
+  // U13 AA from the AEHL, after TeamLinkt, whose leftover copy it replaces.
+  try {
+    const aehl = await collectAehl(db, client, { season, unmatched });
+    if (aehl) {
+      summary.phases.push(aehl.phase);
+      summary.leagues++;
+      summary.teams += aehl.teams;
+      summary.gamesChanged += aehl.gamesChanged;
+    }
+  } catch (err) {
+    summary.errors.push(`AEHL / U13 AA: ${(err as Error).message}`);
   }
 
   // Player stats last: a stats day takes far longer than the scores, and the

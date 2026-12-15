@@ -124,6 +124,13 @@ describe("parseDivisions", () => {
 
   it.each([
     ["U15 TIER 3 NBC", { age: "U15", kind: "tier", tier: 3, region: "nbc", level: null }],
+    // Split pools (2026-27 regular season): each colour is its own tier league.
+    ["U11 Tier 4 South Red", { age: "U11", kind: "tier", tier: 4, region: "south", level: null }],
+    ["U18 Tier 1 NBC Blue", { age: "U18", kind: "tier", tier: 1, region: "nbc", level: null }],
+    [
+      "U13 TIER 2 SOUTH PURPLE",
+      { age: "U13", kind: "other", tier: null, region: null, level: null },
+    ],
     ["U7 SENIOR WEST", { age: "U7", kind: "u7", tier: null, region: "west", level: "SENIOR" }],
     ["U9 FLAMES WCHL", { age: "U9", kind: "flames", tier: null, region: null, level: "WCHL" }],
     ["U13 FEMALE AA", { age: "U13", kind: "female", tier: null, region: null, level: "AA" }],

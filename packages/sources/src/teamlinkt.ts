@@ -168,6 +168,7 @@ function agePrefix(name: string): string | null {
 }
 
 const REGION = "(NORTH|SOUTH|WEST|EAST|BC|NBC)";
+const POOL = "(?:BLUE|RED|WHITE|BLACK|GOLD|GREEN|SILVER|ORANGE)";
 
 export function classifyDivision(name: string): DivisionClass {
   const age = agePrefix(name);
@@ -175,7 +176,9 @@ export function classifyDivision(name: string): DivisionClass {
   const none = { age, tier: null, region: null, level: null };
   let m: RegExpExecArray | null;
 
-  if ((m = new RegExp(`^TIER (\\d+) ${REGION}$`).exec(rest)))
+  // A tier split into pools names each by colour: "U15 TIER 3 BC BLUE".
+  // Each pool is a tier league like any other; the colour stays in the name.
+  if ((m = new RegExp(`^TIER (\\d+) ${REGION}(?: ${POOL})?$`).exec(rest)))
     return { ...none, kind: "tier", tier: Number(m[1]), region: toRegion(m[2]!) };
   if ((m = new RegExp(`^(JUNIOR|SENIOR) ${REGION}$`).exec(rest)))
     return { ...none, kind: "u7", region: toRegion(m[2]!), level: m[1]! };

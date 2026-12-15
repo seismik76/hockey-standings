@@ -108,11 +108,13 @@ export default async function History({ searchParams }: Props) {
       )}
 
       <p className="muted mt-8 text-xs">
-        Past seasons are season totals from the old hockey-calgary-scraper (Hockey Calgary&apos;s
-        standings, RAMP and TeamLinkt), imported once; this season comes from the games collected
-        now. Tiered leagues plus U11 and U13 AA, as on the home page. Playoffs and tournaments are
-        left out. In 2021-22 and 2022-23 the standings include some games against teams outside each
-        pool, so read those seasons as rougher. <Link href="/">Back to this season</Link>
+        Past seasons are season totals, imported once: from the old hockey-calgary-scraper (Hockey
+        Calgary&apos;s standings and TeamLinkt), from RAMP for U11, and from the Alberta Elite
+        Hockey League for U13 AA; this season comes from the games collected now. Tiered leagues
+        plus U11 and U13 AA, as on the home page; U13 AA counts from 2025-26, its first season as
+        one team per association. Playoffs and tournaments are left out. In 2021-22 and 2022-23 the
+        standings include some games against teams outside each pool, so read those seasons as
+        rougher. <Link href="/">Back to this season</Link>
       </p>
     </>
   );

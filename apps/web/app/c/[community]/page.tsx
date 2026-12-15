@@ -2,6 +2,7 @@ import { communityLeagues } from "@hockey/db";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { CommunityTabs } from "@/app/_components/community-tabs";
 import { StandingsTable } from "@/app/_components/standings-table";
 import { getDb, nameOfCommunity, seasonOrNull } from "@/lib/data";
 import {
@@ -48,6 +49,7 @@ export default async function CommunityPage({ params }: Props) {
       <p className="muted mt-1">
         {season}: every {name} team, and where it stands in its league.
       </p>
+      <CommunityTabs community={community} current="teams" />
       {leagues.length === 0 && <p className="mt-6">No {name} teams found this season.</p>}
 
       {groupBy(leagues, (d) => d.league.phase).map(([phase, inPhase]) => (

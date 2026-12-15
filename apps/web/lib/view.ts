@@ -121,6 +121,100 @@ export function scheduled(games: LeagueGame[], today: string) {
   };
 }
 
+export interface RecentGame {
+  id: number;
+  date: string;
+  opponent: LeagueTeam;
+  home: boolean;
+  /** Null when the game is past but no score was posted. */
+  own: number | null;
+  other: number | null;
+  outcome: "W" | "L" | "T" | null;
+}
+
+export interface RecentTeam {
+  team: LeagueTeam;
+  /** The league of the team's latest game in the window. */
+  league: LeagueSummary;
+  games: RecentGame[];
+}
+
+/**
+ * Each of a community's teams that had a game in the last `days` days to
+ * `today` (Calgary dates, today included), with those games newest first:
+ * final ones with their score, and past ones that never got a score. Teams
+ * run youngest age first, then AA, Tier 1 and down, then by name. U7 keeps no
+ * scores, so it is left out.
+ */
+export function recentByTeam(
+  leagues: LeagueData[],
+  community: string,
+  today: string,
+  days = 14,
+): RecentTeam[] {
+  const from = addDays(today, -(days - 1));
+  const byTeam = new Map<number, RecentTeam>();
+  for (const data of leagues) {
+    if (data.league.kind === "u7") continue;
+    const byId = new Map(data.teams.map((t) => [t.id, t]));
+    for (const g of data.games) {
+      const played = g.status === "final" ? g.date <= today : g.date < today;
+      if (g.date < from || !played) continue;
+      for (const teamId of [g.homeTeamId, g.awayTeamId]) {
+        const team = byId.get(teamId);
+        const opponent = byId.get(opponentId(g, teamId));
+        if (!team || !opponent || team.communitySlug !== community) continue;
+        const entry = byTeam.get(teamId) ?? { team, league: data.league, games: [] };
+        byTeam.set(teamId, entry);
+        if (entry.games.some((x) => x.id === g.id)) continue;
+        const scored = result(g, teamId, byId);
+        entry.games.push(
+          scored
+            ? { id: g.id, ...scored }
+            : {
+                id: g.id,
+                date: g.date,
+                opponent,
+                home: g.homeTeamId === teamId,
+                own: null,
+                other: null,
+                outcome: null,
+              },
+        );
+      }
+    }
+  }
+  const teams = [...byTeam.values()];
+  for (const t of teams) {
+    t.games.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+    t.league = latestLeague(t, leagues) ?? t.league;
+  }
+  return teams.sort(
+    (a, b) =>
+      ageNumber(a.league.age) - ageNumber(b.league.age) ||
+      levelOf(a.league) - levelOf(b.league) ||
+      a.team.name.localeCompare(b.team.name),
+  );
+}
+
+/** The league holding the team's newest game. */
+function latestLeague(t: RecentTeam, leagues: LeagueData[]): LeagueSummary | undefined {
+  const newest = t.games[0];
+  return newest && leagues.find((d) => d.games.some((g) => g.id === newest.id))?.league;
+}
+
+/** AA (elite) above Tier 1, Tier 1 above Tier 2, and anything else after. */
+function levelOf(l: LeagueSummary): number {
+  if (l.kind === "elite") return 0;
+  if (l.kind === "tier" && l.tier !== null) return l.tier;
+  return 99;
+}
+
+/** "2026-12-15" plus -13 days → "2026-12-02". */
+export function addDays(date: string, n: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+}
+
 /** Today's date in Calgary, YYYY-MM-DD. */
 export function calgaryToday(now = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Edmonton" }).format(now);
@@ -157,7 +251,8 @@ const PHASE_LABELS: Record<PhaseKind, string> = {
   seeding: "Seeding",
   exhibition: "Exhibition",
   preseason: "Preseason",
-  // Only U11 and U13 AA are read from TeamLinkt's "other" seasons (collector).
+  // Only AA is in an "other" phase: U11 AA from TeamLinkt's other seasons, and
+  // U13 AA from the AEHL's regular season (collector).
   other: "AA season",
 };
 

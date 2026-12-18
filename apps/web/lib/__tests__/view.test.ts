@@ -9,7 +9,8 @@ import {
   leagueTable,
   calgaryToday,
   ordinal,
-  recentByTeam,
+  recentGames,
+  type RecentGame,
   scheduled,
   teamCard,
   teamLabel,
@@ -190,7 +191,7 @@ describe("compareLeagues", () => {
   });
 });
 
-describe("recentByTeam", () => {
+describe("recentGames", () => {
   const TODAY = "2026-12-15";
   const sw = (id: number, name: string) => ({ id, name, communitySlug: "southwest" });
   const other = (id: number, name: string, communitySlug = "glenlake") => ({
@@ -219,7 +220,8 @@ describe("recentByTeam", () => {
     games: [
       final(100, "2026-12-01", 10, 12, 9, 0), // 15 days back: outside
       final(101, "2026-12-02", 12, 10, 1, 4), // 14 days back, today included: inside
-      final(102, "2026-12-10", 10, 11, 2, 2), // Southwest against Southwest: both teams
+      final(102, "2026-12-10", 10, 11, 2, 2), // Southwest against Southwest: listed once
+      final(107, "2026-12-13", 11, 12, 2, 0), // same day as other ages
       open(103, "2026-12-12", 12, 10), // past, never scored
       final(104, "2026-12-15", 10, 12, 1, 3), // today, played
       open(105, "2026-12-15", 11, 12), // today, not played yet
@@ -242,7 +244,7 @@ describe("recentByTeam", () => {
   const u9: LeagueData = {
     league: summary({ id: 3, slug: "u9-tier-1", name: "U9 TIER 1 SOUTH", age: "U9", tier: 1 }),
     teams: [sw(30, "U9 Southwest 1"), other(31, "U9 Glenlake Hawks 1")],
-    games: [final(300, "2026-12-05", 31, 30, 2, 5)],
+    games: [final(300, "2026-12-05", 31, 30, 2, 5), final(301, "2026-12-13", 30, 31, 3, 1)],
   };
   const u7: LeagueData = {
     league: summary({
@@ -257,49 +259,50 @@ describe("recentByTeam", () => {
     games: [open(400, "2026-12-06", 40, 41)],
   };
 
-  const teams = recentByTeam([u13t2, u13aa, u7, u9], "southwest", TODAY);
+  const games = recentGames([u13t2, u13aa, u7, u9], "southwest", TODAY);
+  const line = (g: RecentGame) => [g.date, g.team.name, g.outcome, g.own, g.other, g.home];
 
-  it("lists the community's teams youngest first, then AA, then by tier and name", () => {
-    expect(teams.map((t) => t.team.name)).toEqual([
-      "U9 Southwest 1",
-      "Southwest Cougars U13 AA",
-      "U13 Southwest 2 Black",
-      "U13 Southwest 2 Gold",
+  it("lists the last 14 days newest day first, and youngest age, then AA, then tier within a day", () => {
+    expect(games.map(line)).toEqual([
+      ["2026-12-15", "U13 Southwest 2 Gold", "L", 1, 3, true],
+      ["2026-12-13", "U9 Southwest 1", "W", 3, 1, true],
+      ["2026-12-13", "Southwest Cougars U13 AA", "L", 3, 6, false],
+      ["2026-12-13", "U13 Southwest 2 Black", "W", 2, 0, true],
+      ["2026-12-12", "U13 Southwest 2 Gold", null, null, null, false],
+      ["2026-12-10", "U13 Southwest 2 Gold", "T", 2, 2, true],
+      ["2026-12-05", "U9 Southwest 1", "W", 5, 2, false],
+      ["2026-12-02", "U13 Southwest 2 Gold", "W", 4, 1, false],
     ]);
   });
 
-  it("keeps the last 14 days, today included, newest first, with past games that never got a score", () => {
-    const gold = teams.find((t) => t.team.id === 10)!;
-    expect(gold.games.map((g) => [g.date, g.outcome, g.own, g.other, g.home])).toEqual([
-      ["2026-12-15", "L", 1, 3, true],
-      ["2026-12-12", null, null, null, false],
-      ["2026-12-10", "T", 2, 2, true],
-      ["2026-12-02", "W", 4, 1, false],
-    ]);
-  });
-
-  it("gives a game between two of the community's teams to both", () => {
-    const black = teams.find((t) => t.team.id === 11)!;
-    expect(black.games).toEqual([
+  it("lists a game between two of the community's teams once, from the home side", () => {
+    expect(games.filter((g) => g.id === 102)).toEqual([
       expect.objectContaining({
-        id: 102,
-        home: false,
-        outcome: "T",
-        opponent: expect.objectContaining({ id: 10 }),
+        team: expect.objectContaining({ id: 10 }),
+        opponent: expect.objectContaining({ id: 11 }),
+        home: true,
       }),
     ]);
   });
 
+  it("gives each game its own league", () => {
+    expect(games.find((g) => g.id === 200)?.league.kind).toBe("elite");
+    expect(games.find((g) => g.id === 301)?.league.age).toBe("U9");
+  });
+
   it("leaves out U7, which keeps no scores, and other communities' teams", () => {
-    expect(teams.some((t) => t.league.kind === "u7")).toBe(false);
-    expect(teams.every((t) => t.team.communitySlug === "southwest")).toBe(true);
+    expect(games.some((g) => g.league.kind === "u7")).toBe(false);
+    expect(games.every((g) => g.team.communitySlug === "southwest")).toBe(true);
   });
 
   it("works the same for any community", () => {
-    expect(recentByTeam([u13t2, u13aa, u9], "knights", TODAY)).toEqual([
+    expect(recentGames([u13t2, u13aa, u9], "knights", TODAY)).toEqual([
       expect.objectContaining({
         team: expect.objectContaining({ name: "Knights U13 AA" }),
-        games: [expect.objectContaining({ outcome: "W", own: 6, other: 3, home: true })],
+        outcome: "W",
+        own: 6,
+        other: 3,
+        home: true,
       }),
     ]);
   });

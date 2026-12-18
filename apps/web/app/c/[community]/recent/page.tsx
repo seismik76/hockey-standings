@@ -12,7 +12,7 @@ import {
   groupBy,
   leagueHref,
   leagueLabel,
-  recentByTeam,
+  recentGames,
   teamLabel,
 } from "@/lib/view";
 
@@ -37,54 +37,49 @@ export default async function RecentPage({ params }: Props) {
   if (!name || !season) notFound();
 
   const today = calgaryToday();
-  const teams = recentByTeam(
+  const games = recentGames(
     await communityLeagues(getDb(), season, community),
     community,
     today,
     DAYS,
   );
+  const dayName = (date: string) =>
+    date === today ? "Today" : date === addDays(today, -1) ? "Yesterday" : null;
 
   return (
     <>
       <h1 className="mt-4 text-2xl font-semibold">{name}</h1>
       <p className="muted mt-1">
         Every {name} game from {dateLabel(addDays(today, -(DAYS - 1)))} to {dateLabel(today)},
-        newest first, by team from the youngest age up.
+        newest day first, youngest age first within a day.
       </p>
       <CommunityTabs community={community} current="recent" />
-      {teams.length === 0 && <p className="mt-6">No {name} games in the last two weeks.</p>}
+      {games.length === 0 && <p className="mt-6">No {name} games in the last two weeks.</p>}
 
-      {groupBy(teams, (t) => t.league.age ?? "Other").map(([age, inAge]) => (
-        <section key={age} className="mt-8">
-          <h2 className="text-lg font-semibold">{age}</h2>
-          <div className="mt-3 space-y-3">
-            {inAge.map(({ team, league, games }) => (
-              <article key={team.id} className="card p-4">
-                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-                  <h3 className="font-semibold">{teamLabel(team.name, league.age)}</h3>
-                  <Link className="text-sm" href={leagueHref(league)}>
-                    {leagueLabel(league.name)}
-                  </Link>
-                </div>
-                <ul className="mt-2 space-y-1 text-sm">
-                  {games.map((g) => (
-                    <GameLine key={g.id} game={g} age={league.age} />
-                  ))}
-                </ul>
-              </article>
+      {groupBy(games, (g) => g.date).map(([date, onDate]) => (
+        <section key={date} className="mt-8">
+          <h2 className="text-lg font-semibold">
+            {dateLabel(date)}
+            {dayName(date) && <span className="muted ml-2 font-normal">{dayName(date)}</span>}
+          </h2>
+          <ul className="card mt-3 divide-y divide-[var(--border)] text-sm">
+            {onDate.map((g) => (
+              <GameLine key={g.id} game={g} />
             ))}
-          </div>
+          </ul>
         </section>
       ))}
     </>
   );
 }
 
-function GameLine({ game: g, age }: { game: RecentGame; age: string | null }) {
+function GameLine({ game: g }: { game: RecentGame }) {
+  const age = g.league.age;
   return (
-    <li className="flex gap-3">
-      <span className="muted w-24 shrink-0 tabular-nums">{dateLabel(g.date)}</span>
-      <span>
+    <li className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-4 py-2">
+      <span className="muted w-10 shrink-0 font-semibold">{age ?? ""}</span>
+      <span className="min-w-0 flex-1">
+        <span className="font-semibold">{teamLabel(g.team.name, age)}</span>{" "}
         {g.outcome ? (
           <strong
             className={`tabular-nums ${g.outcome === "W" ? "text-win" : g.outcome === "L" ? "text-loss" : ""}`}
@@ -92,10 +87,13 @@ function GameLine({ game: g, age }: { game: RecentGame; age: string | null }) {
             {g.outcome} {g.own}–{g.other}
           </strong>
         ) : (
-          <span className="muted">No score posted</span>
+          <span className="muted">no score posted</span>
         )}{" "}
         {g.home ? "vs" : "at"} {teamLabel(g.opponent.name, age)}
       </span>
+      <Link className="muted text-xs" href={leagueHref(g.league)}>
+        {leagueLabel(g.league.name)}
+      </Link>
     </li>
   );
 }

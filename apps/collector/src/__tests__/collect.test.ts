@@ -3,7 +3,7 @@ import { getDb, schema, upsertLeague, upsertPhase } from "@hockey/db";
 import { closeDb, setUpTestDatabase, truncateAll } from "@hockey/db/testing";
 import { count, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { collect, scoresBetween, seasonLabelFor } from "../collect.js";
+import { collect, scheduleBetween, scoresBetween, seasonLabelFor } from "../collect.js";
 import { type HttpRequest, type Transport, createClient } from "../http.js";
 
 beforeAll(() => setUpTestDatabase("hockey_test_collector"));
@@ -22,8 +22,8 @@ const FAST = { gapMs: 0, sourceGapMs: {} };
 /**
  * TeamLinkt and Hockey Calgary as captured on 2026-10-31: the real seasons,
  * divisions and league index, real scores and standings for U13 Tier 2 South,
- * and empty ones for every other league. The AEHL U13 AA feed as captured on
- * 2026-12-08.
+ * and empty ones for every other league, and an empty schedule ahead for
+ * all of them. The AEHL U13 AA feed as captured on 2026-12-08.
  */
 const captured: Transport = async (req) => {
   const ok = (text: string) => ({ status: 200, text });
@@ -101,8 +101,33 @@ const captured: Transport = async (req) => {
         : JSON.stringify({ games: [], divisionId: body.division_id }),
     );
   }
+  if (path.endsWith("/schedule")) {
+    return ok(JSON.stringify({ games: [], groupInstanceId: body.division_id, nextCursor: null }));
+  }
   return { status: 404, text: "not found" };
 };
+
+/** A schedule game as TeamLinkt's schedule endpoint gives it. */
+const slot = (
+  id: number,
+  date: string,
+  startTime: string,
+  location: string,
+  home = { id: 948274, name: "U13 Knights 2 White" },
+  away = { id: 945190, name: "U13 Glenlake Hawks 2 Blue" },
+) => ({
+  id,
+  date,
+  homeTeam: home.name,
+  homeTeamId: home.id,
+  awayTeam: away.name,
+  awayTeamId: away.id,
+  location,
+  startTime,
+  startTbd: false,
+  groupInstanceId: U13_T2_SOUTH,
+  isGame: true,
+});
 
 describe("createClient", () => {
   it("spaces one source's requests by its own gap, and leaves the others alone", async () => {
@@ -233,13 +258,14 @@ describe("collect", () => {
     expect(second.gamesChanged).toBe(0);
     const fetches = await db.select().from(schema.fetches);
     expect(fetches).toHaveLength(first.requests + second.requests);
-    // seasons + league index + 4 division lists + standings and scores for 59
-    // Community Council leagues, the AEHL's seasons, standings and schedule,
+    // seasons + league index + 4 division lists + standings, scores and the
+    // schedule ahead for 59 Community Council leagues (seeding runs to Nov 15),
+    // the AEHL's seasons, standings and schedule,
     // and player stats for seeding: a probe, then games played, points and
     // three goalie passes, one page each here, and the rosters, ten leagues a request.
     const rosterCalls = fetches.filter((f) => f.url.endsWith("/roster")).length;
     expect(rosterCalls).toBeGreaterThan(0);
-    expect(first.requests).toBe(6 + 59 * 2 + 3 + 6 + rosterCalls);
+    expect(first.requests).toBe(6 + 59 * 3 + 3 + 6 + rosterCalls);
     // Player stats are fetched once a day: the second run, straight after, skips them.
     expect(second.requests).toBe(first.requests - 6 - rosterCalls);
     const tomorrow = await collect(db, createClient(db, captured, FAST), {
@@ -265,6 +291,64 @@ describe("collect", () => {
       records: 25,
       body: { season_id: SEEDING, from: "2026-10-17", to: TODAY },
     });
+  });
+
+  it("adds the schedule ahead: rinks and start times, games to come, and drops cancelled ones", async () => {
+    const db = getDb();
+    // Today's 4192947 is final in scores (Knights 3, Glenlake 1); the schedule
+    // adds where and when. 9000001 and 9000002 are still to come.
+    let ahead = [
+      slot(4192947, "2026-10-31", "6:15 PM", "Cardel Ice 2"),
+      slot(9000001, "2026-11-07", "7:45 PM", "Trico Arena #1"),
+      slot(9000002, "2026-11-08", "8:00 AM", "Acadia Recreation Complex"),
+    ];
+    const windows: unknown[] = [];
+    const scheduled: Transport = async (req) => {
+      const body = (req.body ?? {}) as { season_id?: number; division_id?: number };
+      if (req.url.endsWith("/schedule") && body.division_id === U13_T2_SOUTH) {
+        windows.push(body);
+        return {
+          status: 200,
+          text: JSON.stringify({ games: ahead, groupInstanceId: U13_T2_SOUTH, nextCursor: null }),
+        };
+      }
+      return captured(req);
+    };
+    const summary = await collect(db, createClient(db, scheduled, FAST), { today: TODAY });
+    expect(summary.errors).toEqual([]);
+    expect(summary.gamesChanged).toBe(25 + 2 + 165);
+    // Seeding ends Nov 15, before the 21 days ahead do.
+    expect(windows).toEqual([
+      { season_id: SEEDING, division_id: U13_T2_SOUTH, from: TODAY, to: "2026-11-15" },
+    ]);
+
+    const game = async (sourceId: string) =>
+      (await db.select().from(schema.games).where(eq(schema.games.sourceId, sourceId)))[0];
+    expect(await game("4192947")).toMatchObject({
+      status: "final",
+      homeScore: 3,
+      awayScore: 1,
+      arena: "Cardel Ice 2",
+    });
+    expect(await game("9000001")).toMatchObject({
+      status: "scheduled",
+      date: "2026-11-07",
+      homeScore: null,
+      arena: "Trico Arena #1",
+    });
+    expect((await game("9000001"))!.startsAt).toEqual(expect.any(Date));
+
+    // 9000002 is cancelled, and 9000001 moves to another rink.
+    ahead = [ahead[0]!, { ...ahead[1]!, location: "Cardel Ice 1" }];
+    const again = await collect(db, createClient(db, scheduled, FAST), { today: TODAY });
+    expect(again.gamesChanged).toBe(1);
+    expect(await game("9000002")).toBeUndefined();
+    expect(await game("9000001")).toMatchObject({ arena: "Cardel Ice 1" });
+    // A final game is never dropped, even when the schedule stops listing it.
+    ahead = [];
+    await collect(db, createClient(db, scheduled, FAST), { today: TODAY });
+    expect(await game("4192947")).toMatchObject({ status: "final", arena: "Cardel Ice 2" });
+    expect(await game("9000001")).toBeUndefined();
   });
 
   it("carries on past a league that fails, and records why", async () => {
@@ -388,6 +472,59 @@ describe("AA", () => {
     expect(summary.errors).toEqual([
       expect.stringMatching(/^AEHL \/ U13 AA: GET .* answered 403$/),
     ]);
+  });
+});
+
+describe("scheduleBetween", () => {
+  const window = {
+    seasonId: 60742,
+    divisionId: U13_T2_SOUTH,
+    from: "2026-12-19",
+    to: "2027-01-08",
+  };
+  const answer = (games: unknown[], nextCursor: unknown = null): Transport => {
+    return async () => ({
+      status: 200,
+      text: JSON.stringify({ games, groupInstanceId: U13_T2_SOUTH, nextCursor }),
+    });
+  };
+
+  it("is complete when the window's games all came back", async () => {
+    const db = getDb();
+    const r = await scheduleBetween(
+      createClient(db, answer([slot(1, "2026-12-20", "7:45 PM", "Cardel Ice 1")]), FAST),
+      window,
+    );
+    expect(r).toMatchObject({ complete: true, games: [{ sourceId: "1", arena: "Cardel Ice 1" }] });
+  });
+
+  it("drops games outside the window, and then is not complete", async () => {
+    const db = getDb();
+    const r = await scheduleBetween(
+      createClient(
+        db,
+        answer([
+          slot(1, "2026-12-20", "7:45 PM", "Cardel Ice 1"),
+          slot(2, "2027-02-01", "7:45 PM", "Cardel Ice 1"),
+        ]),
+        FAST,
+      ),
+      window,
+    );
+    expect(r.complete).toBe(false);
+    expect(r.games.map((g) => g.sourceId)).toEqual(["1"]);
+  });
+
+  it("splits a window whose answer names a next page, down to a day", async () => {
+    const db = getDb();
+    const r = await scheduleBetween(createClient(db, answer([], "more"), FAST), {
+      ...window,
+      to: "2026-12-22",
+    });
+    expect(r.complete).toBe(false);
+    const asked = await db.select().from(schema.fetches);
+    // Dec 19 to 22: the whole, two halves, and four days.
+    expect(asked).toHaveLength(7);
   });
 });
 

@@ -6,11 +6,13 @@ import {
   classifyDivision,
   divisionsRequest,
   parseDivisions,
+  parseSchedule,
   parseScores,
   parseSeasons,
   parseStandings,
   parseRoster,
   parseStatistics,
+  scheduleRequest,
   scoresRequest,
   seasonsRequest,
   rosterRequest,
@@ -200,6 +202,80 @@ describe("parseScores", () => {
       TeamLinktShapeError,
     );
     expect(() => parseScores({ data: [] })).toThrow(/scores response changed shape/);
+  });
+});
+
+describe("parseSchedule", () => {
+  // Captured 2026-12-19: 2026-27 Regular Season, U11 Tier 2 South.
+  const REGULAR = 60742;
+  const U11_T2_SOUTH = 331821;
+  const { games, mayBeTruncated } = parseSchedule(fixture("schedule-60742-331821.json"));
+  const calgary = (at: Date) =>
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Edmonton",
+      hourCycle: "h23",
+      dateStyle: "short",
+      timeStyle: "short",
+    }).format(at);
+
+  it("asks for a date window", () => {
+    expect(
+      scheduleRequest({
+        seasonId: REGULAR,
+        divisionId: U11_T2_SOUTH,
+        from: "2026-12-19",
+        to: "2027-01-08",
+      }),
+    ).toEqual({
+      method: "POST",
+      url: "https://app.teamlinkt.com/api/public/sites/hockeycalgary/schedule",
+      body: { season_id: REGULAR, division_id: U11_T2_SOUTH, from: "2026-12-19", to: "2027-01-08" },
+    });
+  });
+
+  it("returns every game of the window with its rink and Calgary start time", () => {
+    expect(games).toHaveLength(12);
+    expect(mayBeTruncated).toBe(false);
+    const game = games.find((g) => g.sourceId === "4372420")!;
+    expect(game).toMatchObject({
+      date: "2026-12-20",
+      divisionId: U11_T2_SOUTH,
+      home: { sourceId: 946149, name: "U11 Bow Valley Flames 2 Red" },
+      away: { sourceId: 948203, name: "U11 Southwest 2 Gold" },
+      arena: "Trico Arena #1",
+    });
+    expect(calgary(game.startsAt!)).toBe("2026-12-20, 19:45");
+  });
+
+  it("drops non-game events, leaves a TBD start empty, flags a next page, and throws on a new time format", () => {
+    const game = {
+      id: 1,
+      date: "2026-12-20",
+      homeTeam: "Home",
+      homeTeamId: 10,
+      awayTeam: "Away",
+      awayTeamId: 20,
+      location: " ",
+      startTime: "7:45 PM",
+      startTbd: true,
+      groupInstanceId: 5,
+      isGame: true,
+    };
+    const parsed = parseSchedule({
+      games: [game, { ...game, id: 2, isGame: false }],
+      nextCursor: "abc",
+    });
+    expect(parsed.mayBeTruncated).toBe(true);
+    expect(parsed.games).toEqual([
+      expect.objectContaining({ sourceId: "1", startsAt: null, arena: null }),
+    ]);
+    expect(() =>
+      parseSchedule({
+        games: [{ ...game, startTbd: false, startTime: "19h45" }],
+        nextCursor: null,
+      }),
+    ).toThrow(/not a clock time/);
+    expect(() => parseSchedule({ games: [{ id: 1 }] })).toThrow(/schedule response changed shape/);
   });
 });
 

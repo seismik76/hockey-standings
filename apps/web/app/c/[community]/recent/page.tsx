@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 import { CommunityTabs } from "@/app/_components/community-tabs";
 import { getDb, nameOfCommunity, seasonOrNull } from "@/lib/data";
 import {
-  type RecentGame,
+  type CommunityGame,
   addDays,
   calgaryToday,
   dateLabel,
@@ -73,7 +73,7 @@ export default async function RecentPage({ params }: Props) {
   );
 }
 
-function GameLine({ game: g }: { game: RecentGame }) {
+function GameLine({ game: g }: { game: CommunityGame }) {
   const age = g.league.age;
   return (
     <li className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-4 py-2">

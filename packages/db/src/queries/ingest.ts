@@ -1,6 +1,6 @@
 // Writes the collector makes. Every one is an upsert keyed on the source's own
 // id, so a run can be repeated, or die halfway, without duplicating anything.
-import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, lte, notInArray, sql } from "drizzle-orm";
 import type { Queryable } from "../client.js";
 import {
   communities,
@@ -119,12 +119,15 @@ export async function setLeagueTeams(
 
 /**
  * Inserts new games and updates changed ones; returns how many were inserted
- * or changed. An unchanged game is not touched, so `updatedAt` is when its
- * result last changed. Start time, arena and game number are not overwritten:
- * they come from the HC calendar feed, not from TeamLinkt.
+ * or changed. An unchanged game is not touched, so `updatedAt` is when it
+ * last changed. A row without a start time or arena keeps the one the game
+ * has: the scores endpoints give neither, the schedules do. Game number is
+ * not overwritten.
  */
 export async function upsertGames(db: Queryable, rows: GameRow[]): Promise<number> {
   if (rows.length === 0) return 0;
+  const startsAt = sql`coalesce(excluded.starts_at, ${games.startsAt})`;
+  const arena = sql`coalesce(excluded.arena, ${games.arena})`;
   const changed = await db
     .insert(games)
     .values(rows)
@@ -133,6 +136,8 @@ export async function upsertGames(db: Queryable, rows: GameRow[]): Promise<numbe
       set: {
         leagueId: excluded("league_id"),
         date: excluded("date"),
+        startsAt,
+        arena,
         homeTeamId: excluded("home_team_id"),
         awayTeamId: excluded("away_team_id"),
         homeScore: excluded("home_score"),
@@ -141,13 +146,47 @@ export async function upsertGames(db: Queryable, rows: GameRow[]): Promise<numbe
         status: excluded("status"),
         updatedAt: sql`now()`,
       },
-      setWhere: sql`(${games.leagueId}, ${games.date}, ${games.homeTeamId}, ${games.awayTeamId},
+      setWhere: sql`(${games.leagueId}, ${games.date}, ${games.startsAt}, ${games.arena},
+                     ${games.homeTeamId}, ${games.awayTeamId},
                      ${games.homeScore}, ${games.awayScore}, ${games.resultType}, ${games.status})
-        is distinct from (excluded.league_id, excluded.date, excluded.home_team_id, excluded.away_team_id,
+        is distinct from (excluded.league_id, excluded.date, ${startsAt}, ${arena},
+                          excluded.home_team_id, excluded.away_team_id,
                           excluded.home_score, excluded.away_score, excluded.result_type, excluded.status)`,
     })
     .returning({ id: games.id });
   return changed.length;
+}
+
+/**
+ * Deletes a league's scheduled games of one source dated `from` to `to`
+ * (inclusive) that are not in `keep` (source IDs): games the source's
+ * schedule of that window no longer lists, cancelled or moved out of it.
+ * Final games are never deleted. Returns how many it deleted.
+ */
+export async function dropScheduledGames(
+  db: Queryable,
+  {
+    leagueId,
+    source,
+    from,
+    to,
+    keep,
+  }: { leagueId: number; source: GameRow["source"]; from: string; to: string; keep: string[] },
+): Promise<number> {
+  const gone = await db
+    .delete(games)
+    .where(
+      and(
+        eq(games.leagueId, leagueId),
+        eq(games.source, source),
+        eq(games.status, "scheduled"),
+        gte(games.date, from),
+        lte(games.date, to),
+        ...(keep.length > 0 ? [notInArray(games.sourceId, keep)] : []),
+      ),
+    )
+    .returning({ id: games.id });
+  return gone.length;
 }
 
 /**

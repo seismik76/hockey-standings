@@ -2,6 +2,7 @@
 // from TeamLinkt's public site API, into the database.
 import {
   type Database,
+  dropScheduledGames,
   setLeagueTeams,
   upsertCommunities,
   upsertGames,
@@ -17,6 +18,7 @@ import {
   type TeamLinktDivision,
   type TeamLinktGame,
   type TeamLinktRequest,
+  type TeamLinktScheduledGame,
   type TeamLinktSeason,
   type TeamRef,
   divisionsRequest,
@@ -24,10 +26,12 @@ import {
   leagueIndexUrl,
   parseDivisions,
   parseLeagueIndex,
+  parseSchedule,
   parseScores,
   parseSeasons,
   parseStandings,
   parseTeamName,
+  scheduleRequest,
   scoresRequest,
   seasonsRequest,
   standingsRequest,
@@ -66,6 +70,12 @@ const COLLECTED = new Set<TeamLinktSeason["phase"]>(["seeding", "regular", "play
  * Hockey League's feed, so it is read from there instead (aehl.ts).
  */
 export const AA_SLUGS = new Set(["u11-aa"]);
+
+/**
+ * How far ahead each league's schedule is read, today included: the site
+ * shows two weeks, and a week more covers a run that is late.
+ */
+export const SCHEDULE_DAYS = 21;
 
 /** "2026-10-31" → "2026-27". A hockey season runs September to August. */
 export function seasonLabelFor(date: string): string {
@@ -230,11 +240,20 @@ async function collectLeague(
   const standings = await teamlinkt(client, standingsRequest(window), parseStandings);
   const to = phase.endDate < today ? phase.endDate : today;
   const games = await scoresBetween(client, { ...window, from: phase.startDate, to });
+  // Where and when its games are played, from today to the end of the window.
+  const ahead =
+    phase.endDate >= today
+      ? {
+          from: today,
+          to: minDate(phase.endDate, addDays(today, SCHEDULE_DAYS - 1)),
+        }
+      : null;
+  const schedule = ahead ? await scheduleBetween(client, { ...window, ...ahead }) : null;
 
   // Every team in the table, plus any that only appear in a game.
   const refs = new Map<number, TeamRef>();
   for (const s of standings) refs.set(s.team.sourceId, s.team);
-  for (const g of games)
+  for (const g of [...games, ...(schedule?.games ?? [])])
     for (const t of [g.home, g.away]) if (!refs.has(t.sourceId)) refs.set(t.sourceId, t);
   // AA leagues turn up empty in seasons they do not play in, and in an "other"
   // season with a team list but no games; neither is worth a league.
@@ -279,11 +298,13 @@ async function collectLeague(
     await setLeagueTeams(tx, leagueId, [...ids.values()]);
     const gamesChanged = await upsertGames(
       tx,
-      games.map((g) => ({
+      withSchedule(games, schedule?.games ?? []).map((g) => ({
         source: "teamlinkt" as const,
         sourceId: g.sourceId,
         leagueId,
         date: g.date,
+        startsAt: g.startsAt,
+        arena: g.arena,
         homeTeamId: ids.get(String(g.home.sourceId))!,
         awayTeamId: ids.get(String(g.away.sourceId))!,
         homeScore: g.homeScore,
@@ -292,6 +313,15 @@ async function collectLeague(
         status: g.status,
       })),
     );
+    // A game the schedule window no longer lists was cancelled or moved out of it.
+    if (ahead && schedule?.complete) {
+      await dropScheduledGames(tx, {
+        leagueId,
+        source: "teamlinkt",
+        ...ahead,
+        keep: schedule.games.map((g) => g.sourceId),
+      });
+    }
     return { teams: ids.size, gamesChanged };
   });
 }
@@ -340,6 +370,65 @@ async function scoresIn(
   return { games: [...new Map(both.map((g) => [g.sourceId, g])).values()], windowIgnored: false };
 }
 
+/**
+ * The scored games with the schedule's start time and arena added, and the
+ * schedule's games that scores did not return (still to come) added as
+ * scheduled. A game's score always comes from scores.
+ */
+export function withSchedule(
+  games: TeamLinktGame[],
+  schedule: TeamLinktScheduledGame[],
+): (TeamLinktGame & Pick<TeamLinktScheduledGame, "startsAt" | "arena">)[] {
+  const where = new Map(schedule.map((s) => [s.sourceId, s]));
+  const scored = new Set(games.map((g) => g.sourceId));
+  return [
+    ...games.map((g) => ({
+      ...g,
+      startsAt: where.get(g.sourceId)?.startsAt ?? null,
+      arena: where.get(g.sourceId)?.arena ?? null,
+    })),
+    ...schedule
+      .filter((s) => !scored.has(s.sourceId))
+      .map((s) => ({
+        source: "teamlinkt" as const,
+        ...s,
+        homeScore: null,
+        awayScore: null,
+        resultType: null,
+        status: "scheduled" as const,
+      })),
+  ];
+}
+
+/**
+ * The schedule of a date window, with `complete` false when it may be missing
+ * games, so none should be taken as cancelled. A response that names a next
+ * page is split in halves down to a day, like scores. A season that ignores
+ * the window gets its games outside it dropped, and is not complete.
+ */
+export async function scheduleBetween(
+  client: Client,
+  w: ScoresWindow,
+): Promise<{ games: TeamLinktScheduledGame[]; complete: boolean }> {
+  const { games, mayBeTruncated } = await teamlinkt(
+    client,
+    scheduleRequest(w),
+    parseSchedule,
+    (r) => r.games.length,
+  );
+  const inside = games.filter((g) => g.date >= w.from && g.date <= w.to);
+  if (inside.length < games.length) return { games: inside, complete: false };
+  if (!mayBeTruncated) return { games, complete: true };
+  if (w.from === w.to) return { games, complete: false };
+  const mid = addDays(w.from, Math.floor(daysBetween(w.from, w.to) / 2));
+  const first = await scheduleBetween(client, { ...w, to: mid });
+  const second = await scheduleBetween(client, { ...w, from: addDays(mid, 1) });
+  return {
+    games: [...first.games, ...second.games],
+    complete: first.complete && second.complete,
+  };
+}
+
 /** A TeamLinkt request, logged with how many records the response held (array length by default). */
 async function teamlinkt<T>(
   client: Client,
@@ -356,4 +445,5 @@ async function teamlinkt<T>(
 const DAY = 86_400_000;
 const utc = (d: string) => Date.parse(`${d}T00:00:00Z`);
 const daysBetween = (a: string, b: string) => Math.round((utc(b) - utc(a)) / DAY);
+const minDate = (a: string, b: string) => (a < b ? a : b);
 const addDays = (d: string, n: number) => new Date(utc(d) + n * DAY).toISOString().slice(0, 10);

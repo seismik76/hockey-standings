@@ -10,10 +10,12 @@ import {
   calgaryToday,
   ordinal,
   recentGames,
-  type RecentGame,
+  type CommunityGame,
   scheduled,
   teamCard,
   teamLabel,
+  timeLabel,
+  upcomingGames,
 } from "../view.js";
 
 const summary = (over: Partial<LeagueSummary> = {}): LeagueSummary => ({
@@ -46,6 +48,27 @@ const final = (id: number, date: string, home: number, away: number, hs: number,
   homeScore: hs,
   awayScore: as,
   resultType: "regulation",
+  startsAt: null,
+  arena: null,
+});
+
+const open = (
+  id: number,
+  date: string,
+  home: number,
+  away: number,
+  where: { startsAt?: Date; arena?: string } = {},
+) => ({
+  id,
+  date,
+  status: "scheduled" as const,
+  homeTeamId: home,
+  awayTeamId: away,
+  homeScore: null,
+  awayScore: null,
+  resultType: null,
+  startsAt: where.startsAt ?? null,
+  arena: where.arena ?? null,
 });
 
 const data: LeagueData = {
@@ -63,6 +86,8 @@ const data: LeagueData = {
       homeScore: null,
       awayScore: null,
       resultType: null,
+      startsAt: null,
+      arena: null,
     },
   ],
 };
@@ -199,17 +224,6 @@ describe("recentGames", () => {
     name,
     communitySlug,
   });
-  const open = (id: number, date: string, home: number, away: number) => ({
-    id,
-    date,
-    status: "scheduled" as const,
-    homeTeamId: home,
-    awayTeamId: away,
-    homeScore: null,
-    awayScore: null,
-    resultType: null,
-  });
-
   const u13t2: LeagueData = {
     league: summary({ id: 1, phase: "regular" }),
     teams: [
@@ -260,7 +274,7 @@ describe("recentGames", () => {
   };
 
   const games = recentGames([u13t2, u13aa, u7, u9], "southwest", TODAY);
-  const line = (g: RecentGame) => [g.date, g.team.name, g.outcome, g.own, g.other, g.home];
+  const line = (g: CommunityGame) => [g.date, g.team.name, g.outcome, g.own, g.other, g.home];
 
   it("lists the last 14 days newest day first, and youngest age, then AA, then tier within a day", () => {
     expect(games.map(line)).toEqual([
@@ -305,6 +319,109 @@ describe("recentGames", () => {
         home: true,
       }),
     ]);
+  });
+});
+
+describe("upcomingGames", () => {
+  const TODAY = "2026-12-19";
+  const sw = (id: number, name: string) => ({ id, name, communitySlug: "southwest" });
+  const other = (id: number, name: string, communitySlug = "glenlake") => ({
+    id,
+    name,
+    communitySlug,
+  });
+  const at = (iso: string) => new Date(iso);
+
+  const u11t2: LeagueData = {
+    league: summary({ id: 1, phase: "regular", slug: "u11-tier-2-south", age: "U11" }),
+    teams: [
+      sw(10, "U11 Southwest 2 Gold"),
+      sw(11, "U11 Southwest 2 Blue"),
+      other(12, "U11 Glenlake Hawks 2 Blue"),
+    ],
+    games: [
+      final(100, "2026-12-18", 10, 12, 4, 2), // yesterday: last two weeks
+      final(101, "2026-12-19", 12, 10, 1, 4), // today, played: last two weeks
+      open(102, "2026-12-19", 11, 12, {
+        startsAt: at("2026-12-20T02:00:00Z"),
+        arena: "Cardel Ice 1",
+      }),
+      open(103, "2026-12-21", 12, 10, {
+        startsAt: at("2026-12-22T02:00:00Z"),
+        arena: "Cardel Ice 1",
+      }),
+      open(104, "2026-12-22", 10, 11), // Southwest against Southwest; no time or rink yet
+      open(105, "2027-01-01", 10, 12), // 14th day, today included: inside
+      open(106, "2027-01-02", 10, 12), // 15th day: outside
+      open(107, "2026-12-17", 10, 12), // past, never scored: not upcoming
+    ],
+  };
+  const u7: LeagueData = {
+    league: summary({
+      id: 2,
+      slug: "u7-senior-south",
+      name: "U7 SENIOR SOUTH",
+      age: "U7",
+      kind: "u7",
+      tier: null,
+    }),
+    teams: [sw(40, "U7 Southwest Cougars Sr Gold"), other(41, "U7 Knights Sr 2", "knights")],
+    games: [open(400, "2026-12-21", 41, 40, { arena: "Cardel Ice 2" })],
+  };
+  const u11aa: LeagueData = {
+    league: summary({
+      id: 3,
+      slug: "u11-aa",
+      name: "U11 AA",
+      age: "U11",
+      kind: "elite",
+      tier: null,
+      region: null,
+    }),
+    teams: [sw(20, "Southwest U11 AA"), other(21, "Knights U11 AA", "knights")],
+    games: [open(200, "2026-12-21", 20, 21)],
+  };
+
+  const games = upcomingGames([u11t2, u7, u11aa], "southwest", TODAY);
+
+  it("lists the next 14 days soonest day first, and youngest age, then AA, then tier within a day", () => {
+    expect(games.map((g) => [g.date, g.team.name, g.home, g.opponent.name])).toEqual([
+      ["2026-12-19", "U11 Southwest 2 Blue", true, "U11 Glenlake Hawks 2 Blue"],
+      ["2026-12-21", "U7 Southwest Cougars Sr Gold", false, "U7 Knights Sr 2"],
+      ["2026-12-21", "Southwest U11 AA", true, "Knights U11 AA"],
+      ["2026-12-21", "U11 Southwest 2 Gold", false, "U11 Glenlake Hawks 2 Blue"],
+      ["2026-12-22", "U11 Southwest 2 Gold", true, "U11 Southwest 2 Blue"],
+      ["2027-01-01", "U11 Southwest 2 Gold", true, "U11 Glenlake Hawks 2 Blue"],
+    ]);
+  });
+
+  it("gives each game its start and rink when the schedule has them, and no score", () => {
+    expect(games.find((g) => g.id === 103)).toMatchObject({
+      startsAt: at("2026-12-22T02:00:00Z"),
+      arena: "Cardel Ice 1",
+      own: null,
+      outcome: null,
+    });
+    expect(games.find((g) => g.id === 104)).toMatchObject({ startsAt: null, arena: null });
+  });
+
+  it("does not repeat a game of the last two weeks", () => {
+    const recent = recentGames([u11t2, u7, u11aa], "southwest", TODAY).map((g) => g.id);
+    expect(games.some((g) => recent.includes(g.id))).toBe(false);
+  });
+
+  it("works the same for any community", () => {
+    expect(upcomingGames([u11t2, u7, u11aa], "knights", TODAY).map((g) => g.team.name)).toEqual([
+      "U7 Knights Sr 2",
+      "Knights U11 AA",
+    ]);
+  });
+});
+
+describe("timeLabel", () => {
+  it("shows a start in Calgary time", () => {
+    expect(timeLabel(new Date("2026-07-11T01:45:00Z"))).toBe("7:45 PM");
+    expect(timeLabel(new Date("2027-04-10T14:00:00Z"))).toBe("8:00 AM");
   });
 });
 

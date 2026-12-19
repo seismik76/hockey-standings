@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseClockTime } from "./time.js";
 
 /**
  * HockeyTech's statview feed, behind the Alberta Elite Hockey League U13 AA
@@ -216,6 +217,8 @@ export interface HockeyTechGame {
   resultType: string | null;
   status: "final" | "scheduled";
   arena: string | null;
+  /** The start, from the status of a game not yet played ("8:00 pm MDT"); null once final. */
+  startsAt: Date | null;
 }
 
 /** The whole season's schedule, every team, in one response. */
@@ -272,6 +275,7 @@ export function parseHockeyTechSchedule(json: unknown, seasonLabel: string): Hoc
   return parseWith("schedule", scheduleSchema, json)[0]!.sections.flatMap((section) =>
     section.data.map(({ prop, row }) => {
       const final = /^final\b/i.test(row.game_status.trim());
+      const date = seasonDate(row.date_with_day, seasonLabel);
       const score = (s: string) => {
         if (!final) return null;
         if (!/^\d+$/.test(s.trim())) {
@@ -281,7 +285,7 @@ export function parseHockeyTechSchedule(json: unknown, seasonLabel: string): Hoc
       };
       return {
         sourceId: row.game_id,
-        date: seasonDate(row.date_with_day, seasonLabel),
+        date,
         home: { sourceId: Number(prop.home_team_city.teamLink), name: row.home_team_city.trim() },
         away: {
           sourceId: Number(prop.visiting_team_city.teamLink),
@@ -292,6 +296,7 @@ export function parseHockeyTechSchedule(json: unknown, seasonLabel: string): Hoc
         resultType: final ? resultType(row.game_status) : null,
         status: final ? "final" : "scheduled",
         arena: row.venue_name?.trim() || null,
+        startsAt: final ? null : parseClockTime(date, row.game_status),
       };
     }),
   );

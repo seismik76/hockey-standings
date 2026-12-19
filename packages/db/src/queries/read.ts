@@ -45,6 +45,9 @@ export interface LeagueGame {
   homeScore: number | null;
   awayScore: number | null;
   resultType: string | null;
+  /** From a schedule; null when it gives none, or the game came only from scores. */
+  startsAt: Date | null;
+  arena: string | null;
 }
 
 export interface LeagueData {
@@ -194,6 +197,8 @@ async function withTeamsAndGames(db: Queryable, found: LeagueSummary[]): Promise
         homeScore: games.homeScore,
         awayScore: games.awayScore,
         resultType: games.resultType,
+        startsAt: games.startsAt,
+        arena: games.arena,
       })
       .from(games)
       .where(inArray(games.leagueId, ids))

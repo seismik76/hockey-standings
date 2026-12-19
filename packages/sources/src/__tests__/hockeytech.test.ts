@@ -131,7 +131,17 @@ describe("parseHockeyTechSchedule", () => {
       awayScore: null,
       resultType: null,
       status: "scheduled",
+      arena: "Springbank - Joe Phillips",
     });
+    // Its status is its start, "8:00 pm MDT"; a final game has none.
+    const clock = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Edmonton",
+      hourCycle: "h23",
+      dateStyle: "short",
+      timeStyle: "short",
+    });
+    expect(clock.format(next!.startsAt!)).toBe("2026-12-10, 20:00");
+    expect(nov23!.startsAt).toBeNull();
   });
 
   it("dates the autumn in the season's first year and the winter in its second", () => {

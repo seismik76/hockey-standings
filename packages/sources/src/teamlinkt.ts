@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { parseClockTime } from "./time.js";
 
 /**
  * TeamLinkt's public site API: the JSON behind the scores, standings and
@@ -282,6 +283,87 @@ export function parseScores(json: unknown): { games: TeamLinktGame[]; mayBeTrunc
     });
   }
   return { games: out, mayBeTruncated: games.length >= SCORES_PAGE_LIMIT };
+}
+
+// --------------------------------------------------------------- schedule --
+
+/**
+ * A game from the schedule endpoint: the same game IDs as `scores`, with no
+ * scores, but with where and when it is played.
+ */
+export interface TeamLinktScheduledGame {
+  sourceId: string;
+  date: string;
+  divisionId: number;
+  home: TeamRef;
+  away: TeamRef;
+  /** The start, from its Calgary wall-clock time; null when TBD. */
+  startsAt: Date | null;
+  /** The rink, "Cardel Ice 2"; null when none is given. */
+  arena: string | null;
+}
+
+const scheduleSchema = z.object({
+  games: z.array(
+    z.object({
+      id,
+      date: isoDate,
+      homeTeam: z.string().nullable(),
+      homeTeamId: id.nullable(),
+      awayTeam: z.string().nullable(),
+      awayTeamId: id.nullable(),
+      location: z.string().nullable(),
+      startTime: z.string().nullable(),
+      startTbd: z.boolean().nullable(),
+      groupInstanceId: id,
+      isGame: z.boolean(),
+    }),
+  ),
+  nextCursor: z.unknown(),
+});
+
+/**
+ * The schedule of a date window. The endpoint ignores `limit` (a whole season
+ * comes back in one response) and pages with `nextCursor` instead, which has
+ * been null in every response seen.
+ */
+export function scheduleRequest(w: ScoresWindow, site = HOCKEY_CALGARY_SITE): TeamLinktRequest {
+  return {
+    method: "POST",
+    url: siteUrl(site, "schedule"),
+    body: { season_id: w.seasonId, division_id: w.divisionId, from: w.from, to: w.to },
+  };
+}
+
+/**
+ * `mayBeTruncated` is true when the response names a next page: the window
+ * holds more games than came back. Non-game events are dropped. A start time
+ * that is not a clock time throws, so a new format is noticed.
+ */
+export function parseSchedule(json: unknown): {
+  games: TeamLinktScheduledGame[];
+  mayBeTruncated: boolean;
+} {
+  const { games, nextCursor } = parseWith("schedule", scheduleSchema, json);
+  const out: TeamLinktScheduledGame[] = [];
+  for (const g of games) {
+    if (!g.isGame || g.homeTeamId == null || g.awayTeamId == null) continue;
+    const time = g.startTbd ? "" : (g.startTime ?? "").trim();
+    const startsAt = time ? parseClockTime(g.date, time) : null;
+    if (time && !startsAt) {
+      throw new Error(`TeamLinkt schedule game ${g.id} starts at "${time}", not a clock time`);
+    }
+    out.push({
+      sourceId: String(g.id),
+      date: g.date,
+      divisionId: g.groupInstanceId,
+      home: { sourceId: g.homeTeamId, name: (g.homeTeam ?? "").trim() },
+      away: { sourceId: g.awayTeamId, name: (g.awayTeam ?? "").trim() },
+      startsAt,
+      arena: g.location?.trim() || null,
+    });
+  }
+  return { games: out, mayBeTruncated: nextCursor != null };
 }
 
 // -------------------------------------------------------------- standings --

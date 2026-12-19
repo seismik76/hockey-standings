@@ -118,6 +118,7 @@ export async function collectAehl(
         leagueId,
         date: g.date,
         arena: g.arena,
+        startsAt: g.startsAt,
         homeTeamId: ids.get(String(g.home.sourceId))!,
         awayTeamId: ids.get(String(g.away.sourceId))!,
         homeScore: g.homeScore,

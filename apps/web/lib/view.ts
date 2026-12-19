@@ -121,7 +121,8 @@ export function scheduled(games: LeagueGame[], today: string) {
   };
 }
 
-export interface RecentGame {
+/** One of a community's games, told from its team's side. */
+export interface CommunityGame {
   id: number;
   date: string;
   /** The community's team, whose side the game is told from. */
@@ -129,10 +130,62 @@ export interface RecentGame {
   league: LeagueSummary;
   opponent: LeagueTeam;
   home: boolean;
-  /** Null when the game is past but no score was posted. */
+  /** Null when the game has no score: still to come, or past and never posted. */
   own: number | null;
   other: number | null;
   outcome: "W" | "L" | "T" | null;
+  /** From the schedule, when it gives them. */
+  startsAt: Date | null;
+  arena: string | null;
+}
+
+/**
+ * The community's games that `keep` lets through, each once: a game between
+ * two of the community's teams is told from the home team's side.
+ */
+function communityGames(
+  leagues: LeagueData[],
+  community: string,
+  keep: (g: LeagueGame, league: LeagueSummary) => boolean,
+): CommunityGame[] {
+  const games = new Map<number, CommunityGame>();
+  for (const data of leagues) {
+    const byId = new Map(data.teams.map((t) => [t.id, t]));
+    for (const g of data.games) {
+      if (games.has(g.id) || !keep(g, data.league)) continue;
+      const team = [g.homeTeamId, g.awayTeamId]
+        .map((id) => byId.get(id))
+        .find((t) => t?.communitySlug === community);
+      const opponent = team && byId.get(opponentId(g, team.id));
+      if (!team || !opponent) continue;
+      games.set(g.id, {
+        id: g.id,
+        team,
+        league: data.league,
+        startsAt: g.startsAt,
+        arena: g.arena,
+        ...(result(g, team.id, byId) ?? {
+          date: g.date,
+          opponent,
+          home: g.homeTeamId === team.id,
+          own: null,
+          other: null,
+          outcome: null,
+        }),
+      });
+    }
+  }
+  return [...games.values()];
+}
+
+/** Within a day: youngest age first, then AA, Tier 1 and down, then by team name. */
+function byAgeAndLevel(a: CommunityGame, b: CommunityGame): number {
+  return (
+    ageNumber(a.league.age) - ageNumber(b.league.age) ||
+    levelOf(a.league) - levelOf(b.league) ||
+    a.team.name.localeCompare(b.team.name) ||
+    a.id - b.id
+  );
 }
 
 /**
@@ -148,43 +201,31 @@ export function recentGames(
   community: string,
   today: string,
   days = 14,
-): RecentGame[] {
+): CommunityGame[] {
   const from = addDays(today, -(days - 1));
-  const games = new Map<number, RecentGame>();
-  for (const data of leagues) {
-    if (data.league.kind === "u7") continue;
-    const byId = new Map(data.teams.map((t) => [t.id, t]));
-    for (const g of data.games) {
-      const played = g.status === "final" ? g.date <= today : g.date < today;
-      if (g.date < from || !played || games.has(g.id)) continue;
-      const team = [g.homeTeamId, g.awayTeamId]
-        .map((id) => byId.get(id))
-        .find((t) => t?.communitySlug === community);
-      const opponent = team && byId.get(opponentId(g, team.id));
-      if (!team || !opponent) continue;
-      games.set(g.id, {
-        id: g.id,
-        team,
-        league: data.league,
-        ...(result(g, team.id, byId) ?? {
-          date: g.date,
-          opponent,
-          home: g.homeTeamId === team.id,
-          own: null,
-          other: null,
-          outcome: null,
-        }),
-      });
-    }
-  }
-  return [...games.values()].sort(
-    (a, b) =>
-      b.date.localeCompare(a.date) ||
-      ageNumber(a.league.age) - ageNumber(b.league.age) ||
-      levelOf(a.league) - levelOf(b.league) ||
-      a.team.name.localeCompare(b.team.name) ||
-      a.id - b.id,
-  );
+  return communityGames(leagues, community, (g, league) => {
+    const played = g.status === "final" ? g.date <= today : g.date < today;
+    return league.kind !== "u7" && g.date >= from && played;
+  }).sort((a, b) => b.date.localeCompare(a.date) || byAgeAndLevel(a, b));
+}
+
+/**
+ * A community's games still to come in the next `days` days from `today`
+ * (Calgary dates, today included): every scheduled game without a score, U7
+ * too. Soonest date first; within a date, ordered as in recentGames.
+ */
+export function upcomingGames(
+  leagues: LeagueData[],
+  community: string,
+  today: string,
+  days = 14,
+): CommunityGame[] {
+  const to = addDays(today, days - 1);
+  return communityGames(
+    leagues,
+    community,
+    (g) => g.status === "scheduled" && g.date >= today && g.date <= to,
+  ).sort((a, b) => a.date.localeCompare(b.date) || byAgeAndLevel(a, b));
 }
 
 /** AA (elite) above Tier 1, Tier 1 above Tier 2, and anything else after. */
@@ -255,6 +296,17 @@ export function dateLabel(date: string): string {
     .format(new Date(`${date}T12:00:00Z`))
     .replace(/\./g, "")
     .replace(",", "");
+}
+
+const clock = new Intl.DateTimeFormat("en-US", {
+  hour: "numeric",
+  minute: "2-digit",
+  timeZone: "America/Edmonton",
+});
+
+/** A start, in Calgary time: "7:45 PM". */
+export function timeLabel(at: Date): string {
+  return clock.format(at);
 }
 
 export function ordinal(n: number): string {

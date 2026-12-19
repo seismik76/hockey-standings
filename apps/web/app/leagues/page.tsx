@@ -15,12 +15,21 @@ export default async function LeaguesPage() {
   return (
     <>
       <h1 className="mt-4 text-2xl font-semibold">All leagues, {season}</h1>
+      <p className="muted mt-1">
+        Jump to{" "}
+        {groupBy(leagues, (l) => l.phase).map(([phase], i) => (
+          <span key={phase}>
+            {i > 0 && " · "}
+            <a href={`#${phase}`}>{phaseLabel(phase).toLowerCase()}</a>
+          </span>
+        ))}
+      </p>
       {groupBy(leagues, (l) => l.phase).map(([phase, inPhase]) => (
-        <section key={phase} className="mt-8">
+        <section key={phase} id={phase} className="mt-8 scroll-mt-4">
           <h2 className="text-lg font-semibold">{phaseLabel(phase)}</h2>
           <div className="mt-3 grid gap-4 sm:grid-cols-2">
             {groupBy(inPhase, (l) => l.age ?? "Other").map(([age, inAge]) => (
-              <div key={age} className="card p-4">
+              <div key={age} id={`${phase}-${age.toLowerCase()}`} className="card scroll-mt-4 p-4">
                 <h3 className="font-semibold">{age}</h3>
                 <ul className="mt-2 space-y-1 text-sm">
                   {inAge.map((l) => (

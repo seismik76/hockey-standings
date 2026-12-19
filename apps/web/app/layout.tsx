@@ -1,6 +1,13 @@
+import { COMMUNITIES } from "@hockey/sources";
 import type { Metadata, Viewport } from "next";
-import Link from "next/link";
+import { SiteNav } from "./_components/site-nav";
 import "./globals.css";
+
+// The associations the app knows, A to Z: a fixed list, so the header needs no
+// database and every page, cached or not, gets the same one.
+const communities = [...COMMUNITIES]
+  .map(({ slug, name }) => ({ slug, name }))
+  .sort((a, b) => a.name.localeCompare(b.name));
 
 export const metadata: Metadata = {
   title: { default: "Hockey Calgary standings", template: "%s · Hockey Calgary standings" },
@@ -21,16 +28,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en-CA">
       <body className="min-h-screen">
-        <header className="mx-auto flex max-w-3xl flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 pt-5 pb-2">
-          <Link href="/" className="font-semibold text-[var(--fg)] no-underline">
-            Hockey Calgary standings
-          </Link>
-          <nav className="flex gap-4 text-sm whitespace-nowrap">
-            <Link href="/stats">Stats</Link>
-            <Link href="/history">Past seasons</Link>
-            <Link href="/leagues">All leagues</Link>
-          </nav>
-        </header>
+        <SiteNav communities={communities} />
         <main className="mx-auto max-w-3xl px-4 pb-12">{children}</main>
         <footer className="muted mx-auto max-w-3xl px-4 pb-8 text-xs">
           Unofficial. Scores from Hockey Calgary&apos;s TeamLinkt site; standings are computed from

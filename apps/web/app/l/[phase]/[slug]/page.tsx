@@ -57,8 +57,24 @@ export default async function LeaguePage({ params }: Props) {
 
   return (
     <>
-      <p className="muted mt-4 text-sm">{phaseLabel(league.phase)}</p>
-      <h1 className="text-2xl font-semibold">{leagueLabel(league.name)}</h1>
+      <nav className="crumbs mt-4" aria-label="Breadcrumb">
+        <ol>
+          <li>
+            <Link href="/leagues">Leagues</Link>
+          </li>
+          <li>
+            <Link href={`/leagues#${league.phase}`}>{phaseLabel(league.phase)}</Link>
+          </li>
+          {league.age && (
+            <li>
+              <Link href={`/leagues#${league.phase}-${league.age.toLowerCase()}`}>
+                {league.age}
+              </Link>
+            </li>
+          )}
+        </ol>
+      </nav>
+      <h1 className="mt-1 text-2xl font-semibold">{leagueLabel(league.name)}</h1>
       {(league.phase === "seeding" || league.phase === "regular") && league.age && (
         <p className="mt-1 text-sm">
           <Link
@@ -112,10 +128,6 @@ export default async function LeaguePage({ params }: Props) {
           />
         </section>
       )}
-
-      <p className="mt-8 text-sm">
-        <Link href="/leagues">← All leagues</Link>
-      </p>
     </>
   );
 }
